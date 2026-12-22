@@ -1,26 +1,43 @@
-@using Microsoft.AspNetCore.Components.Forms
-@using Blazor.CommandLine;
+@using Microsoft.AspNetCore.Components.Web
+@inherits BlazorCommandLineComponent
 
-@inherits Blazor.CommandLine.BlazorCommandLineComponent
-
-<div id="console">
-    <div id="container">
-        <pre>
-            <code>@((MarkupString)Output)</code>
-            <code>@((MarkupString)Running)</code>
-        </pre>
+<section @ref="Terminal" class="bcl" aria-label="@Name">
+    <div class="bcl-bar">
+        <strong>@Name</strong>
+        <span class="bcl-status" role="status">@(Stopping ? "Stopping…" : Busy ? "Running…" : Ready ? "Ready" : "Connecting…")</span>
+        <button type="button" class="bcl-copy" disabled="@(!Ready)">Copy output</button>
+        <button type="button" @onclick="Clear">Clear</button>
     </div>
-
-    <EditForm OnValidSubmit="Execute" autocomplete="off" Model="Command" novalidate>
-        <div id="input-line" class="input-line">
-            <div class="prompt">
-                <span class="prompt-label">Command &gt;</span>
-                <div class="input-wrapper">
-                    <InputText id="commandline" autocomplete="off" Class="cmdline" disabled="@Disabled"
-                               placeholder="@Placeholder" @bind-Value="@Command.Text"/>
-                </div>
-            </div>
-        </div>
-    </EditForm>
-
-</div>
+    <div class="bcl-log" role="log" aria-label="Command output" tabindex="0">
+        @if (Entries.Count == 0)
+        {
+            <div class="bcl-intro">@Description</div>
+            <div>Type <b>help</b> to list commands or <b>help &lt;command&gt;</b> for usage.</div>
+        }
+        @foreach (var entry in Entries)
+        {
+            <div class="@entry.Kind">@entry.Text</div>
+        }
+    </div>
+    <div class="bcl-editor">
+        <b aria-hidden="true">&gt;</b>
+        <textarea rows="1" aria-label="Command" placeholder="Enter a command…" disabled="@(!Ready)"
+                  autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+        @if (Busy)
+        {
+            <button type="button" class="bcl-stop" disabled="@Stopping" @onclick="Cancel">Stop</button>
+        }
+        else
+        {
+            <button type="button" class="bcl-run" disabled="@(!Ready)">Run</button>
+        }
+    </div>
+    <div class="bcl-tools">
+        <span>Enter runs · Shift+Enter adds a line · Tab completes</span>
+        @if (HistoryLimit > 0)
+        {
+            <select aria-label="Command history" disabled="@(!Ready)"><option value="">↑ ↓ History</option></select>
+        }
+        <span class="bcl-message" role="status"></span>
+    </div>
+</section>

@@ -1,9 +1,11 @@
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Blazor.CommandLine;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.WebHost.UseStaticWebAssets();
 
 // Add services to the container.
 builder.Services.AddRazorPages();
@@ -24,12 +26,13 @@ else
     app.UseHsts();
 }
 
-app.UseCommandLine(app.Environment.WebRootPath);
 app.UseHttpsRedirection();
+app.UseCommandLine();
 app.UseStaticFiles();
 
 app.UseRouting();
 
+app.MapStaticAssets();
 app.MapBlazorHub();
 app.MapFallbackToPage("/_Host");
 

@@ -3,93 +3,73 @@
 [![Actions Status](https://github.com/ardacetinkaya/Blazor.Console/workflows/Build/badge.svg)](https://github.com/ardacetinkaya/Blazor.Console/actions)
 [![NuGet version (Blzr.Components.CommandLine)](https://img.shields.io/nuget/v/Blzr.Components.CommandLine.svg)](https://www.nuget.org/packages/Blzr.Components.CommandLine/)
 
-A simple, web-based command-line interface (CLI) component for ASP.NET Core Blazor applications.
+Run application maintenance commands from an interactive Blazor Server page. Register C# handlers for operations such as clearing a cache, changing a setting or starting a job. The terminal runs registered commands only.
 
-<p align="center">
-    <img src="https://github.com/ardacetinkaya/Blazor.Console/blob/main/screenshots/1.png" />
-</p>
+## Try the demo
 
-## Why this exists?
+With the .NET 11.0.100 SDK installed, run the following from the repository root.
 
-This is a simple Blazor component to be able to add and run some commands for an application.
-The motivation behind this simple component is to manage applications and run maintenance tasks directly from the browser, without needing to SSH into a server or expose complex API endpoints with some additional fancy UI. It wraps the powerful `System.CommandLine` library, giving you a familiar CLI experience right in your Blazor app.
-
-It's great for some simple operations:
-- Clearing caches
-- Triggering background jobs
-- Viewing local application files or system status
-- Changing runtime settings
-- or many more
-
-
-## Features
-
-- **Web-based Terminal:** Familiar command-line look and feel.
-- **Easy Integration:** Drop it into any Blazor page.
-- **Custom Commands:** Create your own commands by inheriting from a base class.
-- **Arguments & Options:** Supports standard CLI arguments and options (e.g., `--force`, `-v`).
-- **Async Support:** Handles long-running tasks with loading indicators.
-- **Streaming Support:** Stream results to UI for long-running commands.
-- **Built on System.CommandLine:** Uses the standard .NET command line parser.
-
-## Installation
-
-Install the package via NuGet:
-
-```bash
-dotnet add package Blzr.Components.CommandLine
+```sh
+dotnet run --project demo --no-launch-profile --urls http://127.0.0.1:5187
 ```
 
-## Setup
+Open [the sandbox](http://127.0.0.1:5187). Click an example to put it in the editor, or paste this batch and press **Run**.
 
-1.  **Register Services:**
-    In your `Program.cs` (or `Startup.cs`), add the command line services:
+```text
+status
+config --ttl 120
+cache clear
+cache warm
+status
+```
 
-    ```csharp
-    builder.Services.AddCommandLine();
-    ```
+The cache and lifetime setting are in memory for this page. Refresh to reset them. Try stopping the warm-up halfway through and running `status` to see which endpoints were cached.
 
-2.  **Configure Middleware:**
-    Map the static assets (CSS/JS) in your request pipeline:
+## Terminal controls
 
-    ```csharp
-    app.UseCommandLine(app.Environment.WebRootPath);
-    ```
+| Action | Control |
+| --- | --- |
+| Run the whole editor | Enter or Run |
+| Add another command | Shift+Enter |
+| Edit a previous batch | ↑ on the first line, ↓ on the last line, or History |
+| Return to your draft | ↓ past the newest entry |
+| Complete a unique command name | Tab after a prefix |
+| Empty the editor | Escape |
+| Stop an async command | Stop or Ctrl+C with no selection |
+| Copy or paste | Native selection and Ctrl/Cmd+C or Ctrl/Cmd+V |
+| Copy the transcript | Copy output, with manual selection fallback |
+| Clear the transcript | Clear, `clear` or `clr` |
+| Erase recall history | History → Forget history |
+| Discover commands | `help`, `help config`, `version`, `os` |
 
-3.  **Add Styles:**
-    Add the CSS reference to your `_Host.cshtml` (Blazor Server) or `index.html` (Blazor WebAssembly):
+Pasting never executes a command. Each nonblank line runs in order. A parse error, false return, error write, exception or cancellation stops the batch. Completed changes remain in place. The editor accepts up to 8 KiB of UTF-8 per submission. History keeps the last 50 submissions in component memory in the browser. Output retains 500 entries by default. Clearing one leaves the other intact.
 
-    ```html
-    <link href="_content/Blzr.Components.CommandLine/styles.css" rel="stylesheet" />
-    ```
-    *(Note: Check the actual path in your project, it might be `Blazor.CommandLine/styles.css` depending on older versions, but `_content/...` is standard for libraries).*
+## Integrate with Blazor Server
 
-## Usage
+Install `Blzr.Components.CommandLine` or use the project reference in the demo to test the local changes before release.
 
-Add the component to any Razor page (e.g., `Index.razor`):
+In `Program.cs`, call `builder.Services.AddCommandLine();` before building the app. Add `app.UseCommandLine();` before static files and fallback endpoints. The existing overload accepting the web root still works. Assets are served directly from the assembly. Remove any old generated copies from the host.
+
+Add the stylesheet to the host page. The component imports its JavaScript module automatically.
+
+```html
+<link href="Blazor.CommandLine/styles.css" rel="stylesheet" />
+```
+
+Pass a list of commands when the component first renders. Set `HistoryLimit="0"` to disable recall. To load an example without running it, call `await terminal.SetInputAsync("status");` on the component reference after it is ready.
 
 ```razor
-@page "/"
 @using Blazor.CommandLine
-@using Blazor.Components.CommandLine
-@using Blazor.Components.CommandLine.Console
+@using Blazor.CommandLine.Command
 
-<BlazorCommandLine @ref="_console" Name="My App CLI" />
+<BlazorCommandLine Name="Maintenance" Commands="_commands" HistoryLimit="25" OutputLimit="300" />
 
 @code {
-    private BlazorCommandLine _console;
-
-    protected override Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (firstRender)
-        {
-            // Register your custom commands here
-            _console.Commands.Add(new MyCustomCommand());
-        }
-        return base.OnAfterRenderAsync(firstRender);
-    }
+    private readonly List<BaseCommand> _commands = [new MyCustomCommand()];
 }
 ```
+
+**Before deployment**, restrict the page to authorized operators and enforce authorization in the services performing each operation. The demo has no authentication. Commands and results appear in plain text and may be copied, so keep secrets out of both. The parser disables response file expansion. Output is rendered as text, including HTML-like strings.
 
 ## Creating Custom Commands
 
@@ -97,7 +77,7 @@ To create a command, inherit from `BaseCommand` and override the `Execute` or `E
 
 ```csharp
 using Blazor.CommandLine.Command;
-using Blazor.Components.CommandLine.Console;
+using Blazor.CommandLine;
 
 public class MyCustomCommand : BaseCommand
 {
@@ -114,7 +94,7 @@ public class MyCustomCommand : BaseCommand
 
         if (string.IsNullOrEmpty(target))
         {
-            console.Write("Error: Target is required.");
+            console.Write("Target is required.", isError: true);
             return false;
         }
 
@@ -124,9 +104,11 @@ public class MyCustomCommand : BaseCommand
 }
 ```
 
+Call `UseArguments("description")` in the constructor for positional arguments and read them from `console.Arguments`. Use double quotes around values with spaces. Options also get aliases such as `-o1`. See [the demo handlers](demo/DemoCommands.cs) for examples with shared application state.
+
 ### Async Commands
 
-For long-running operations, use `ExecuteAsync`. The UI will show a loading indicator.
+Pass `longRunning: true` to `BaseCommand` and override `ExecuteAsync`. The terminal shows **Running** and **Stop** even when the handler produces no intermediate output. Try `lng` in the demo for a five-second task or `cache warm` for streaming progress. The next line in a batch waits for the task to finish.
 
 ```csharp
 public class LongRunningCommand : BaseCommand
@@ -145,15 +127,19 @@ public class LongRunningCommand : BaseCommand
 }
 ```
 
-<p align="center">
-    <img src="https://github.com/ardacetinkaya/Blazor.Console/blob/main/screenshots/2.png" />
-</p>
+Pass the supplied cancellation token through to your service calls. Stop requests are cooperative. Synchronous handlers should finish quickly. Each `console.Write` streams a text entry. Unexpected exceptions are logged on the server and the prompt becomes available again.
 
-### References ###
-- Some commands might be long running tasks, Blazor.CommandLine use some features of a great component for this kind of requirement. Please also check  https://github.com/h3x4d3c1m4l/Blazor.LoadingIndicator if you need a loading indicator for a Blazor app.
-- `System.CommandLine` is evolved a lot and now it is much structured and solid way to use in applications. Please also check https://learn.microsoft.com/en-us/dotnet/standard/commandline/
+## Browser tests
 
+With the demo running at the address above, install Playwright Core and the headless Chromium binary, then run the checks.
 
+```sh
+npm install --no-save --package-lock=false playwright-core
+npx playwright-core install chromium --only-shell
+node tests/terminal.cjs
+```
+
+Set `DEMO_URL` or `CHROMIUM_PATH` to use another address or local Chromium executable.
 
 ## Contributing
 

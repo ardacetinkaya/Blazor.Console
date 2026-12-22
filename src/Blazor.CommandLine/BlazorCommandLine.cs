@@ -1,114 +1,129 @@
-using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Forms;
-using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Blazor.CommandLine.Command;
+using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 
 namespace Blazor.CommandLine;
 
-public class BlazorCommandLineComponent : ComponentBase, IDisposable
+public class BlazorCommandLineComponent : ComponentBase, IAsyncDisposable
 {
-    protected string Output = string.Empty;
-    protected string Running = string.Empty;
-    protected readonly Input Command = new Input();
-    protected string Disabled { get; set; } = null;
-    protected string Placeholder { get; set; } = "Enter a command, type 'help' for available commands.";
-    [Parameter] public string Name { get; set; }
+    [Parameter] public string Name { get; set; } = "Terminal";
     [Parameter] public string Description { get; set; }
     [Parameter] public List<BaseCommand> Commands { get; set; } = [];
-    [Inject] internal IServiceProvider ServiceProvider { get; set; }
+    [Parameter] public int HistoryLimit { get; set; } = 50;
+    [Parameter] public int OutputLimit { get; set; } = 500;
+    [Inject] private IJSRuntime JS { get; set; }
+    [Inject] private ILogger<BlazorCommandLineComponent> Logger { get; set; }
     [Inject] public IRunningCommand RunningCommand { get; set; }
-    [Inject] internal ILogger<CommandInput> Logger { get; set; }
 
-    private CommandInput _cmd;
+    protected ElementReference Terminal;
+    protected readonly Queue<Entry> Entries = new();
+    protected record Entry(string Text, string Kind);
+    protected bool Busy => _current != null;
+    protected bool Stopping => _current?.IsCancellationRequested == true;
+    protected bool Ready { get; private set; }
 
-    protected override void OnInitialized()
+    private readonly CommandInput _runner = new();
+    private CancellationTokenSource _current;
+    private DotNetObjectReference<BlazorCommandLineComponent> _reference;
+    private IJSObjectReference _module;
+    private bool _disposed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        RunningCommand = new RunningCommand();
-        RunningCommand.SubscribeToCommandProgressChanged(OnProgressChangedEvent);
-
-        _cmd = new CommandInput(Logger, ServiceProvider, RunningCommand, "blzr");
-
-
-    }
-    protected override void OnAfterRender(bool firstRender)
-    {
-        if (firstRender)
+        if (!firstRender) return;
+        foreach (var command in Commands) _runner.AddCommand(command);
+        _reference = DotNetObjectReference.Create(this);
+        try
         {
-            _cmd.AddCommand(new OsCommand().Command);
-            _cmd.AddCommand(new VersionCommand().Command);
-            foreach (var baseCommand in Commands)
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./Blazor.CommandLine/terminal.js");
+            if (_disposed)
             {
-                _cmd.AddCommand(baseCommand.Command);
+                await _module.DisposeAsync();
+                return;
             }
+            await _module.InvokeVoidAsync("attach", Terminal, _reference, _runner.Names, Math.Max(0, HistoryLimit));
+            if (_disposed) return;
+            Ready = true;
+            StateHasChanged();
+        }
+        catch (JSDisconnectedException)
+        {
+            Logger.LogDebug("Browser disconnected during terminal initialization.");
         }
     }
 
-    private Action<ICommandStatus> OnProgressChangedEvent => new Action<ICommandStatus>((ICommandStatus task) =>
+    public async Task SetInputAsync(string text)
     {
-        if (task != null)
+        if (!Ready || Busy || _disposed) return;
+        try
         {
-            if (!string.IsNullOrEmpty(task.Maintext))
-            {
-                Running = $"<p class='prgs'>" +
-                          $"<span class='main'>{task.Maintext}</span>" +
-                          $"<span class='subtext'>{task.Subtext}</span>" +
-                          $"</p>";
-            }
+            await _module.InvokeVoidAsync("setInput", Terminal, text);
         }
-        else
+        catch (JSDisconnectedException)
         {
-            Running = string.Empty;
-        }
-
-
-        InvokeAsync(StateHasChanged);
-    });
-
-
-    protected async Task Execute(EditContext context)
-    {
-        var input = context.Model as Input;
-        if (!string.IsNullOrEmpty(input.Text))
-        {
-            _cmd.Text = input.Text;
-            input.Text = string.Empty;
-
-            if (_cmd.Text.ToLower() == "clear" || _cmd.Text.ToLower() == "clr")
-            {
-                Output = string.Empty;
-            }
-            else
-            {
-                Disabled = "disabled";
-                Placeholder = "Please wait for command to be completed.";
-
-                Output += $"<p class='prgs'>";
-                Output += $"{_cmd.ToString()}";
-
-                var result = await _cmd.Result(chunk =>
-                {
-                    _ = InvokeAsync(() =>
-                    {
-                        Output += $"{chunk}\n";
-                        StateHasChanged();
-                    });
-                });
-
-                if (!string.IsNullOrEmpty(result))
-                {
-                    Output += result;
-                }
-
-                Output += $"</p>";
-                
-                Disabled = null;
-                Placeholder = "Enter a command, type '--help' for available commands.";
-            }
+            Logger.LogDebug("Browser disconnected while setting terminal input.");
         }
     }
 
-    public void Dispose() => RunningCommand?.UnsubscribeFromCommandProgressChanged(OnProgressChangedEvent);
+    protected void Clear() => Entries.Clear();
+    protected void Cancel() => _current?.Cancel();
+
+    private void Append(string text, string kind)
+    {
+        if (_disposed) return;
+        while (Entries.Count >= Math.Max(1, OutputLimit)) Entries.Dequeue();
+        Entries.Enqueue(new Entry(text, kind));
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task Run(string script)
+    {
+        if (!Ready || _disposed || Busy || string.IsNullOrWhiteSpace(script)) return;
+        if (System.Text.Encoding.UTF8.GetByteCount(script) > 8192)
+        {
+            Append("Input exceeds 8 KiB. Split it into smaller batches.", "error");
+            return;
+        }
+
+        using var source = new CancellationTokenSource();
+        _current = source;
+        try
+        {
+            StateHasChanged();
+            await RunningCommand.StartCommandAsync(status => _runner.RunAsync(script,
+                line => Append($"{DateTime.Now:HH:mm:ss}  > {line}", "command"),
+                (text, error) => _ = InvokeAsync(() => Append(text, error ? "error" : "output")),
+                Clear, source.Token), "Running");
+        }
+        catch (OperationCanceledException) when (source.IsCancellationRequested)
+        {
+            Append("Cancelled. Remaining commands skipped.", "error");
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Terminal command failed");
+            Append("Command failed. Check the application logs.", "error");
+        }
+        finally
+        {
+            _current = null;
+            if (!_disposed) StateHasChanged();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        Cancel();
+        _reference?.Dispose();
+        if (_module == null) return;
+        try { await _module.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
+    }
 }

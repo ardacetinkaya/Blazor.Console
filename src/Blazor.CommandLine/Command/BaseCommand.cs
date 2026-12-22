@@ -8,53 +8,44 @@ namespace Blazor.CommandLine.Command;
 
 public abstract class BaseCommand
 {
-    private readonly IRunningCommand _loadingService;
+    private Argument<List<string>> _arguments;
     internal System.CommandLine.Command Command { get; }
 
     protected BaseCommand(string name, string description, bool longRunning = false)
     {
-        if (string.IsNullOrWhiteSpace(name))
-            throw new System.ArgumentException($"Command name can not have white space.", nameof(name));
+        System.ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
         Command = new System.CommandLine.Command(name, description);
 
         if (longRunning)
         {
-            _loadingService = new RunningCommand();
-        }
-
-        Handle();
-    }
-
-    private void Handle()
-    {
-        if (_loadingService != null)
-        {
-            Command.SetAction((parseResult, cancellationToken) =>
+            Command.SetAction(async (result, token) =>
             {
-                var options = GetOptionsValue(parseResult);
-                var console = parseResult.InvocationConfiguration as ConsoleOut;
-                return _loadingService.StartCommandAsync(
-                    async (task) => { await ExecuteAsync(console, cancellationToken, options.ToArray()); },
-                    "Execution is started...");
+                var console = Prepare(result);
+                return await ExecuteAsync(console, token, GetOptionsValue(result).ToArray()) ? 0 : 1;
             });
         }
         else
         {
-            Command.SetAction(parseResult =>
+            Command.SetAction(result =>
             {
-                var options = GetOptionsValue(parseResult);
-                var console = parseResult.InvocationConfiguration as ConsoleOut;
-
-
-                Execute(console, options.ToArray());
+                var console = Prepare(result);
+                return Execute(console, GetOptionsValue(result).ToArray()) ? 0 : 1;
             });
         }
     }
 
+    private ConsoleOut Prepare(ParseResult result)
+    {
+        var console = (ConsoleOut)result.InvocationConfiguration;
+        if (_arguments != null)
+            console.Arguments = result.GetValue(_arguments) ?? [];
+        return console;
+    }
+
     private IEnumerable<KeyValuePair<string, string>> GetOptionsValue(ParseResult context)
     {
-        foreach (var option in Command.Options?.AsQueryable()!)
+        foreach (var option in Command.Options)
         {
             if (option is not Option<string> strOption) continue;
 
@@ -62,68 +53,45 @@ public abstract class BaseCommand
 
             if (!string.IsNullOrEmpty(optionValue))
             {
-                yield return new KeyValuePair<string, string>(option.Name.Trim('-'),
-                    context.GetValue<string>(strOption));
+                yield return new KeyValuePair<string, string>(option.Name.Trim('-'), optionValue);
             }
         }
     }
 
-
-    protected virtual async Task<bool> ExecuteAsync(ConsoleOut console, CancellationToken cancellationToken = default,
+    protected virtual Task<bool> ExecuteAsync(ConsoleOut console, CancellationToken cancellationToken = default,
         params KeyValuePair<string, string>[] options)
     {
-        await Task.Delay(200, cancellationToken);
-        console.Write("ExecuteAsync() is not implemented.");
-
-        return false;
+        console.Write("ExecuteAsync() is not implemented.", isError: true);
+        return Task.FromResult(false);
     }
 
     protected virtual bool Execute(ConsoleOut console, params KeyValuePair<string, string>[] options)
     {
-        console.Write("Execute() is not implemented.");
+        console.Write("Execute() is not implemented.", isError: true);
         return false;
     }
 
     protected void AddOption(string name, string description)
     {
-        if (string.IsNullOrEmpty(name)) throw new System.ArgumentNullException(nameof(name));
-        
-        // Normalize option name as --option
+        System.ArgumentException.ThrowIfNullOrWhiteSpace(name);
         name = $"--{name.Trim('-')}";
-        
-        // Check for duplicate option names
-        if(Command.Options.Any(o => o.Name==name))
+        if (Command.Options.Any(o => o.Name == name))
+            throw new System.ArgumentException($"Duplicate option '{name}' in '{Command.Name}'.");
+
+        Command.Add(new Option<string>(name, $"-o{Command.Options.Count + 1}")
         {
-            throw new System.ArgumentException($"Option with name '{name}' already exists in command '{Command.Name}'.");
-        }
-
-        var optionCount = Command.Options.Count;
-        optionCount = optionCount == 0 ? 1 : optionCount + 1;
-
-        // Create aliases for the option with a short form -o1, -o2, etc.
-        string[] aliases = [$"-o{optionCount.ToString()}"];
-
-        var option = new Option<string>(name, aliases)
-        {
-            Description = description,
-        };
-        
-        Command.Options.Add(option);
-
-        
-        Handle();
+            Description = description
+        });
     }
 
     public void UseArguments(string description)
     {
-        if (string.IsNullOrEmpty(description)) throw new System.ArgumentNullException(nameof(description));
-
-        Command.Add(new Argument<List<string>>("args")
+        System.ArgumentException.ThrowIfNullOrWhiteSpace(description);
+        _arguments = new Argument<List<string>>("args")
         {
             Description = description,
             Arity = ArgumentArity.ZeroOrMore
-        });
-
-        Handle();
+        };
+        Command.Add(_arguments);
     }
 }
