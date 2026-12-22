@@ -1,41 +1,33 @@
-﻿using System;
 using Microsoft.AspNetCore.Builder;
-using System.IO;
-using System.Reflection;
+using Microsoft.AspNetCore.Http;
 
 namespace Blazor.CommandLine;
 
 public static class ApplicationBuilderExtensions
 {
-    public static IApplicationBuilder UseCommandLine(this IApplicationBuilder applicationBuilder, string webRootPath)
+    // Keep the original overload for existing hosts. Assets no longer require a writable web root.
+    public static IApplicationBuilder UseCommandLine(this IApplicationBuilder app, string webRootPath)
+        => app.UseCommandLine();
+
+    public static IApplicationBuilder UseCommandLine(this IApplicationBuilder app)
     {
-        var component = Assembly.GetExecutingAssembly();
-        var componentResources = component.GetManifestResourceNames();
-
-        var destinationFolderPath = Path.Combine(webRootPath, "Blazor.CommandLine");
-        if (!Directory.Exists(destinationFolderPath))
+        return app.Use(async (context, next) =>
         {
-            Directory.CreateDirectory(destinationFolderPath);
-        }
-
-        foreach (var resource in componentResources)
-        {
-            var position = resource.LastIndexOf(':');
-            var resourceName = resource.Substring(position + 1, resource.Length - position - 1);
-
-            using var resourceStream = component.GetManifestResourceStream(resource);
-            if (resourceStream == null) continue;
-            const int bufferSize = 1024 * 1024;
-            using var fileStream = new FileStream(Path.Combine(destinationFolderPath, resourceName), FileMode.OpenOrCreate, FileAccess.Write);
-            fileStream.SetLength(resourceStream.Length);
-            var bytesRead = -1;
-            var bytes = new byte[bufferSize];
-
-            while ((bytesRead = resourceStream.Read(bytes, 0, bufferSize)) > 0)
+            var (resource, contentType) = context.Request.Path.Value switch
             {
-                fileStream.Write(bytes, 0, bytesRead);
+                "/Blazor.CommandLine/styles.css" => ("blazor:css:styles.css", "text/css"),
+                "/Blazor.CommandLine/terminal.js" => ("blazor:js:terminal.js", "text/javascript"),
+                _ => (null, null)
+            };
+            if (resource == null || !HttpMethods.IsGet(context.Request.Method))
+            {
+                await next(context);
+                return;
             }
-        }
-        return applicationBuilder;
+
+            using var stream = typeof(ApplicationBuilderExtensions).Assembly.GetManifestResourceStream(resource);
+            context.Response.ContentType = contentType + "; charset=utf-8";
+            await stream.CopyToAsync(context.Response.Body, context.RequestAborted);
+        });
     }
 }

@@ -1,6 +1,8 @@
-using Microsoft.Extensions.Logging;
 using System;
 using System.CommandLine;
+using System.IO;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Blazor.CommandLine.Command;
@@ -11,70 +13,68 @@ public class Input
     public DateTime Time { get; } = DateTime.Now;
 }
 
-internal class CommandInput(
-    ILogger<CommandInput> logger,
-    IServiceProvider provider,
-    IRunningCommand runningCommand,
-    string name)
+internal class CommandInput
 {
-    public string Text { get; set; }
+    private readonly RootCommand _root = new("Application commands");
+    private readonly ParserConfiguration _parser = new() { ResponseFileTokenReplacer = null };
 
-    
-    private readonly RootCommand _cmdBuilder = new(name);
-
-    public CommandInput AddCommand(System.CommandLine.Command command)
+    public CommandInput()
     {
-        _cmdBuilder?.Subcommands.Add(command);
-
-        return this;
+        AddCommand(new OsCommand());
+        AddCommand(new VersionCommand());
     }
-    
-    public async Task<string> Result(Action<string> onStreamOutput = null)
+
+    public void AddCommand(BaseCommand command)
     {
-        var console = new ConsoleOut();
-        if (onStreamOutput != null)
-        {
-            console.OnOutput += onStreamOutput;
-        }
+        if (!_root.Subcommands.Contains(command.Command))
+            _root.Add(command.Command);
+    }
 
-        try
-        {
-            var input = Text?.Trim() ?? string.Empty;
+    public string[] Names => _root.Subcommands.Select(c => c.Name).Append("help").Append("clear").ToArray();
 
-            // Handle "help" as an alias for "--help"
-            if (string.Equals(input, "help", StringComparison.OrdinalIgnoreCase))
+    public async Task RunAsync(string script, Action<string> echo, Action<string, bool> write,
+        Action clear, CancellationToken token)
+    {
+        using var reader = new StringReader(script);
+        while (reader.ReadLine() is { } line)
+        {
+            token.ThrowIfCancellationRequested();
+            var input = line.Trim();
+            if (input.Length == 0) continue;
+            if (input.Equals("clear", StringComparison.OrdinalIgnoreCase) ||
+                input.Equals("clr", StringComparison.OrdinalIgnoreCase))
             {
+                clear();
+                continue;
+            }
+
+            echo(input);
+            if (input.Equals("help", StringComparison.OrdinalIgnoreCase))
                 input = "--help";
-            }
             else if (input.StartsWith("help ", StringComparison.OrdinalIgnoreCase))
+                input = input[5..].Trim() + " --help";
+
+            var result = _root.Parse(input, _parser);
+            if (result.Errors.Count > 0)
             {
-                // "help <command>" → "<command> --help"
-                input = input.Substring(5).Trim() + " --help";
+                foreach (var error in result.Errors)
+                    write(error.Message, true);
+                write("Run help to list commands.", true);
+                return;
             }
 
-            var parseResult = _cmdBuilder.Parse(input);
-
-            // If there are parse errors (unrecognized command, etc.), show help instead
-            if (parseResult.Errors.Count > 0)
+            var console = new ConsoleOut { Stream = write };
+            var code = await result.InvokeAsync(console, token);
+            token.ThrowIfCancellationRequested();
+            var output = console.Output.ToString().TrimEnd();
+            var errorText = console.Error.ToString().TrimEnd();
+            if (output.Length > 0) write(output, false);
+            if (errorText.Length > 0) write(errorText, true);
+            if (code != 0 || console.HasErrors || errorText.Length > 0)
             {
-                parseResult = _cmdBuilder.Parse("--help");
+                if (!console.HasErrors && errorText.Length == 0) write("Command failed.", true);
+                return;
             }
-
-            await parseResult.InvokeAsync(console);
         }
-        finally
-        {
-            if (onStreamOutput != null)
-            {
-                console.OnOutput -= onStreamOutput;
-            }
-        }
-
-        // Always return any output written directly to the StringWriter by System.CommandLine
-        // (e.g. help text, parse error messages). The streaming callback only captures
-        // our explicit Write() calls, not System.CommandLine's built-in output.
-        return console.Output.ToString();
     }
-
-    public override string ToString() => $"<span class='header'>{DateTime.Now:HH:mm:ss.fff} > </span><span class='command'>{Text}{Environment.NewLine}</span>";
 }

@@ -1,0 +1,108 @@
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright-core");
+
+async function test(browser) {
+    const url = process.env.DEMO_URL || "http://127.0.0.1:5187";
+    const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    page.on("pageerror", console.error);
+    page.on("response", r => { if (!r.ok() && r.status() >= 400) console.error(r.url(), r.status()); });
+    page.on("console", event => { if (event.type() === "error") console.error(event.text()); });
+    await page.goto(url);
+    const input = page.getByRole("textbox");
+    const log = page.getByRole("log");
+    const ready = () => page.getByText("Ready", { exact: true }).waitFor();
+    const output = async text => {
+        await log.getByText(text).first().waitFor();
+        await ready();
+    };
+    const run = async text => {
+        await input.fill(text);
+        await input.press("Enter");
+    };
+    await ready();
+    await page.getByText("Change cache lifetime").click();
+    await page.waitForFunction(() => document.querySelector("textarea").value.length > 0);
+    assert.equal(await input.inputValue(), "config --ttl 120\nstatus");
+    await page.getByText("Run", { exact: true }).click();
+    await output("Cache lifetime: 120s");
+    await input.fill("draft");
+    await input.press("ArrowUp");
+    assert.equal(await input.inputValue(), "config --ttl 120\nstatus");
+    await input.press("ArrowDown");
+    assert.equal(await input.inputValue(), "draft");
+    await input.press("Escape");
+    await input.fill("sta");
+    await input.press("Tab");
+    assert.equal(await input.inputValue(), "status ");
+    await input.press("Shift+Enter");
+    await input.pressSequentially("cache clear");
+    await input.press("Enter");
+    await output("Cache cleared.");
+    await page.getByText("Copy output").click();
+    await page.getByText("Output copied").waitFor();
+    assert.match(await page.evaluate(() => navigator.clipboard.readText()), /Cache cleared/);
+    await page.getByText("Clear", { exact: true }).click();
+    await log.getByText("Type help").waitFor();
+    await page.evaluate(() => navigator.clipboard.writeText("config --ttl 0\ncache clear"));
+    await input.focus();
+    await input.press("ControlOrMeta+v");
+    await page.waitForFunction(() => document.querySelector("textarea").value.includes("cache clear"));
+    assert.doesNotMatch(await log.innerText(), /Provide --ttl/);
+    await input.press("Enter");
+    await output("Provide --ttl");
+    assert.doesNotMatch(await log.innerText(), /Cache cleared/);
+    await run("unknown <img>\ncache clear");
+    await output("Run help to list commands.");
+    assert.equal(await log.locator("img").count(), 0);
+    assert.doesNotMatch(await log.innerText(), /Cache cleared/);
+    await run("help config");
+    await output("Lifetime in seconds");
+    const other = await context.newPage();
+    await other.goto(url);
+    await other.getByText("Ready", { exact: true }).waitFor();
+    await page.bringToFront();
+    await run("clear\ncache warm\nstatus");
+    await log.getByText("Cached /users").waitFor();
+    await other.getByRole("textbox").fill("status");
+    await other.getByRole("textbox").press("Enter");
+    await other.getByRole("log").getByText("Cache lifetime: 60s").waitFor();
+    assert.doesNotMatch(await other.getByRole("log").innerText(), /Cached \/users/);
+    await page.getByText("Stop", { exact: true }).click();
+    await output("Cancelled");
+    assert.doesNotMatch(await log.innerText(), /Cache lifetime/);
+    await run("status");
+    await output("Cache lifetime: 120s");
+    await other.close();
+    await run("clear\ncache warm\ncache clear");
+    await log.getByText("Cached /users").waitFor();
+    await input.press("Control+c");
+    await output("Cancelled");
+    assert.doesNotMatch(await log.innerText(), /Cache cleared/);
+    await page.setViewportSize({ width: 375, height: 780 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await run("clear\nhelp");
+    await output("Show cache contents");
+    await run("clear\nlng\nstatus");
+    await page.getByText("Running…", { exact: true }).waitFor();
+    await page.getByText("Stop", { exact: true }).waitFor();
+    assert.doesNotMatch(await log.innerText(), /Cache lifetime/);
+    await log.getByText("Maintenance completed.").waitFor({ timeout: 10000 });
+    await output("Cache lifetime: 120s");
+    assert.match(await log.innerText(), /Maintenance completed\.[\s\S]*Cache lifetime: 120s/);
+    await page.reload();
+    await ready();
+    await run("status");
+    await output("Cache lifetime: 60s");
+    assert.equal(await page.locator("select option").count(), 3);
+    await page.locator("select").selectOption("forget");
+    assert.equal(await page.locator("select option").count(), 1);
+    console.log("Terminal browser tests passed.");
+}
+
+(async () => {
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+    try { await test(browser); }
+    finally { await browser.close(); }
+})();
