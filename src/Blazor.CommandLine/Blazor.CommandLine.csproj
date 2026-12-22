@@ -24,7 +24,7 @@
     - Monitor application resources
     - Stream real-time data to the console
     </Description>
-    <Version>10.2.0</Version>
+    <Version>11.0.0</Version>
     <Authors>Arda Cetinkaya</Authors>
     <PackageTags>commandline;blazor;asp.net core;.net core;console;cli;streaming</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
